@@ -30,7 +30,7 @@ coh = np.zeros(X.shape[0],dtype='complex')
 for i in range(len(X)):
     mix[i] = np.sum([mix_pac(X[i],Ri) for Ri in R])
     coh[i] = np.sum([wav_pac(X[i],Ri,Pi) for Ri, Pi in zip(R,P)])
-Z = np.trapezoid(abs(coh)**2,X)
+Z = np.trapz(abs(coh)**2,X)
 coh_sq = abs(coh)**2/Z
 
 coh_norm = (coh)/Z
