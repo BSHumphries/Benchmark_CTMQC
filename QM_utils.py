@@ -1488,6 +1488,170 @@ def hh_potential_from_force(R, F_cons):
     phi[idx] = phi_s
     return phi - np.mean(phi)
 
+# ==== CTMQC-DF (PoU + pairwise work) =========================================
+import numpy as _np
+
+def _cubic_spline_W_1d(r, h):
+    """
+    Monaghan cubic-spline kernel in 1D and its gradient wrt R_i (scalar).
+    Inputs:
+        r : |R_i - R_j|  (array, >=0)
+        h : support radius (scalar > 0)
+    Returns:
+        W    : W_ij
+        dWdr : dW/dr (>=0); NOTE: grad wrt R_i = dWdr * (R_i - R_j)/r
+    """
+    q = _np.asarray(r, dtype=float) / float(h)
+    W = _np.zeros_like(q)
+    dWdq = _np.zeros_like(q)
+
+    # Normalization (Monaghan) in 1D: alpha = 2/3
+    alpha = 2.0/3.0
+
+    m1 = (q >= 0.0) & (q < 1.0)
+    m2 = (q >= 1.0) & (q < 2.0)
+
+    # W(q)
+    W[m1] = alpha * (1 - 1.5*q[m1]**2 + 0.75*q[m1]**3)
+    W[m2] = alpha * (0.25 * (2 - q[m2])**3)
+
+    # dW/dq
+    dWdq[m1] = alpha * (-3.0*q[m1] + 2.25*q[m1]**2)
+    dWdq[m2] = alpha * (-0.75 * (2 - q[m2])**2)
+
+    # scale by h
+    W    = W / float(h)
+    dWdr = dWdq / (float(h)**2)  # chain rule: dW/dr = (1/h) * dW/dq * (1/h) = dWdq / h^2
+    return W, dWdr
+
+
+def _sph_density_grad_1d(R, h, p=None):
+    """
+    Unnormalized SPH density and its gradient at each particle/replica i.
+    Intensive because global scaling of p cancels in ∇lnρ.
+    Inputs:
+        R : (nrep,) positions
+        h : scalar kernel radius
+        p : (nrep,) nonnegative weights (defaults to uniform 1)
+    Returns:
+        rho   : (nrep,)   rho_i = sum_j p_j W_ij
+        grho  : (nrep,)   ∂ρ/∂R_i = sum_j p_j ∂W_ij/∂R_i
+        W     : (nrep,nrep)   W_ij
+        gWij  : (nrep,nrep)   grad wrt R_i : ∂W_ij/∂R_i  (note: ∂W_ji/∂R_j = -gWij.T)
+    """
+    R = _np.asarray(R, float).ravel()
+    n = R.size
+    if p is None: p = _np.ones(n, float)
+    p = _np.asarray(p, float).ravel()
+
+    dR  = R[:, None] - R[None, :]           # (n,n)
+    r   = _np.abs(dR)                       # |R_i - R_j|
+    W, dWdr = _cubic_spline_W_1d(r, h)      # (n,n), (n,n)
+
+    # grad wrt R_i is ± dW/dr * unit_vector; in 1D scalar sign = sign(R_i - R_j)
+    with _np.errstate(divide='ignore', invalid='ignore'):
+        sign = _np.where(r > 0.0, dR / r, 0.0)   # (n,n)
+    gWij = dWdr * sign                            # (n,n) gradient wrt R_i
+
+    rho  = (W * p[None, :]).sum(axis=1)          # sum_j p_j W_ij
+    grho = (gWij * p[None, :]).sum(axis=1)       # sum_j p_j ∂W_ij/∂R_i
+    return rho, grho, W, gWij
+
+
+def df_pou_force_and_energy_1d(ctmqc_env, h=None, use_energy_driver=True):
+    """
+    Partition-of-Unity (SPH) gradient for 'quantum momentum' surrogate and
+    pairwise antisymmetric CT force. Returns a CONSERVATIVE internal work
+    ledger by updating a scalar U_density that balances nuclear power.
+
+    Inputs:
+        ctmqc_env   : your big dict (must contain pos, vel, mass, E, adPops)
+        h           : kernel radius (float). If None, use median(sigma)
+        use_energy_driver : if True, update ctmqc_env['U_density_tm'->'U_density']
+
+    Returns:
+        F_df : (nrep,)   pairwise-antisymmetric density-functional force
+        U_df : scalar    cumulative “DF potential” (for energy closure) if use_energy_driver
+    """
+    R   = _np.asarray(ctmqc_env['pos'], float).ravel()       # (nrep,)
+    V   = _np.asarray(ctmqc_env['vel'], float).ravel()       # (nrep,)
+    M   = float(_np.asarray(ctmqc_env['mass']).ravel()[0])
+    E   = _np.asarray(ctmqc_env['E'], float)                 # (nrep, nstate)
+    w   = _np.asarray(ctmqc_env['adPops'], float)            # (nrep, nstate)
+    nrep = R.size
+
+    # bandwidth (default = median sigma)
+    if h is None:
+        sigma = _np.asarray(ctmqc_env.get('sigma', 1.0), float).ravel()
+        h = float(_np.median(sigma[sigma > 0])) if _np.any(sigma > 0) else 1.0
+    h = max(h, 1e-8)
+
+    # 1) SPH density gradient → q_i = ∇ ln ρ_i
+    p = _np.ones(nrep, float)  # uniform particle weights
+    rho, grho, W, gWij = _sph_density_grad_1d(R, h, p=p)
+    rho = _np.where(rho > 1e-14, rho, 1e-14)
+    q = grho / rho                       # (nrep,)
+
+    # 2) Local energy-variance scale  ΔE_i  (non-zero, intensive)
+    Ebar = (w * E).sum(axis=1)           # (nrep,)
+    dE   = E - Ebar[:, None]             # (nrep, nstate)
+    DeltaE = (w * (dE**2)).sum(axis=1)   # (nrep,)
+
+    # 3) Antisymmetric pairwise force that reproduces F_i = -ΔE_i * q_i
+    #    Write F_i = - (ΔE_i / rho_i) * sum_j p_j * gW_ij
+    #    Split into pairs with action-reaction symmetry:
+    #       F_ij = -0.5 * [ (p_j ΔE_i / rho_i) gW_ij  - (p_i ΔE_j / rho_j) gW_ji ]
+    #    In 1D, gW_ji = - gW_ij  (grad wrt R_j)
+    a_i = (DeltaE / rho)                 # (nrep,)
+    A   = (p[None, :] * a_i[:, None])    # (nrep,nrep) = p_j * ΔE_i / rho_i
+    # grad wrt R_i:
+    F_pair = -0.5 * (A * gWij - A.T * (-gWij))   # (nrep,nrep)
+    F_df = F_pair.sum(axis=1)                    # sum over j
+
+    # 4) Conservative energy closure (optional)
+    if use_energy_driver:
+        dt = float(ctmqc_env['dt'])
+        Pnuc = _np.dot(F_df, V)                 # instantaneous nuclear power (scalar)
+        U_prev = float(ctmqc_env.get('U_density_tm', 0.0))
+        U_now  = U_prev - Pnuc * dt             # dU = - sum_i F_i·v_i dt
+        ctmqc_env['U_density_tm'] = U_now       # store back for next step
+        return F_df, U_now
+    else:
+        return F_df, float(ctmqc_env.get('U_density_tm', 0.0))
+
+def df_pou_ct_force_and_power_1d(ctmqc_env, h=None):
+    """
+    Full CT replacement: returns F_ct (to be used as F_qm) and power P_i=-F_ct·v_i.
+    """
+    # reuse the guts from df_pou_force_and_energy_1d but DO NOT touch U_density here
+    R   = np.asarray(ctmqc_env['pos'], float).ravel()
+    V   = np.asarray(ctmqc_env['vel'], float).ravel()
+    if h is None:
+        sigma = np.asarray(ctmqc_env.get('sigma', 1.0), float).ravel()
+        h = (float(np.median(sigma[sigma > 0])) if np.any(sigma > 0) else 1.0)
+    h = max(float(h), 1e-8)
+
+    # PoU pieces
+    nrep = R.size
+    p = np.ones(nrep, float)
+    rho, grho, W, gWij = _sph_density_grad_1d(R, h, p=p)
+    rho = np.where(rho > 1e-14, rho, 1e-14)
+    q = grho / rho
+
+    E = np.asarray(ctmqc_env['E'], float)           # (nrep, 2)
+    w = np.asarray(ctmqc_env['adPops'], float)      # (nrep, 2)
+    Ebar = (w * E).sum(axis=1)
+    dE   = E - Ebar[:, None]
+    DeltaE = (w * (dE**2)).sum(axis=1)              # (nrep,)
+
+    a_i = (DeltaE / rho)                            # (nrep,)
+    A   = (p[None, :] * a_i[:, None])               # (nrep,nrep)
+    F_pair = -0.5 * (A * gWij - A.T * (-gWij))      # antisymmetric
+    F_ct = F_pair.sum(axis=1)                       # (nrep,)
+    P_i  = - F_ct * V                               # (nrep,)
+    return F_ct, P_i
+
+# ==== end CTMQC-DF ============================================================
 
 
 
