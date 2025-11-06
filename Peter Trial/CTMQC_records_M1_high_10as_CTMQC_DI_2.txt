@@ -1,0 +1,5 @@
+
+
+Time Step [as]:     10
+Norm Drift:         6.062021253491201e-15
+Energy Drift [a.u]: 1.8181457635917776e-08

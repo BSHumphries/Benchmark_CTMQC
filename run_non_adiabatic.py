@@ -22,7 +22,7 @@ maxtim=2000#2000#6000#1500#5000#1500#2500#4000#6000
 do_Langevin_F=False # If you want Langevin thermostat
 beta=0.3
 #beta = 0.05
-rootFolder = "Aaron_replica"#"Ehrenfest_epsilon_1_test"
+rootFolder = "Peter Trial"#"Ehrenfest_epsilon_1_test"
 friction_const=2
 doQM_NACV = False # Can keep this false
 TD_sigma = False 
@@ -30,7 +30,7 @@ TD_sigma = False
 atosec=10
 all_dt = [atosec/2*0.4134137457575/5]
 all_elec_steps = [1] * len(all_dt)
-all_nRep = [300] * numRepeats  # How many replicas
+all_nRep = [200] * numRepeats  # How many replicas
 #all_model = [model_num] * numRepeats  # What tully model to use
 all_model = [model_num] * numRepeats  # 'SB' picks SB model
 all_velMultiplier = [kinit] * numRepeats  # What momentum to select (this is divided by 10 so type 3 for 30)
@@ -470,6 +470,25 @@ class CTMQC(object):
         self.allAlpha = np.zeros((nstep, nrep))
         self.allRlk = np.zeros((nstep, nstate, nstate))
         self.allEffR = np.zeros((nstep, nstate, nstate, nrep))
+        self.ctmqc_env['A']    = np.zeros(self.ctmqc_env['nrep'], dtype=float)          # (nrep,)
+        self.ctmqc_env['A_tm'] = np.zeros_like(self.ctmqc_env['A'])
+        self.allA = np.zeros((nstep, self.ctmqc_env['nrep']), dtype=float)              # (nstep, nrep)
+        # TDPES
+        self.ctmqc_env['epsilon'] = np.zeros(nrep, dtype=float)
+        self.allEpsilon = np.zeros((nstep, nrep), dtype=float)
+        # Phase 
+        self.ctmqc_env['S'] = np.zeros(nrep, dtype=float)
+        self.ctmqc_env['S_tm'] = np.zeros(nrep, dtype=float)
+        self.allS = np.zeros((nstep, nrep), dtype=float)
+        # Quantum potential        
+        self.ctmqc_env['Qpot'] = np.zeros(nrep, dtype=float)
+        self.allQpot = np.zeros((nstep, nrep), dtype=float)
+        # dP/dt
+        self.ctmqc_env['dP_dt'] = np.zeros(nrep, dtype=float)        
+        self.alldP_dt = np.zeros((nstep, nrep), dtype=float)  
+        # after you create C_tm etc.
+        self.ctmqc_env['C_tm']  = np.zeros((self.ctmqc_env['nrep'], self.ctmqc_env['nstate']), dtype=complex)
+        self.ctmqc_env['C_tm2'] = np.zeros_like(self.ctmqc_env['C_tm'])
         if self.ctmqc_env['Rlk_smooth']=='taylor':
             self.allIsSpiking = np.zeros(nstep, dtype=bool)
         self.allClusters = []
@@ -550,6 +569,7 @@ class CTMQC(object):
         self.ctmqc_env['Qlk_tm'] = np.zeros((nrep, nstate, nstate))
         self.ctmqc_env['Rlk'] = np.zeros((nstate, nstate))
         self.ctmqc_env['Rlk_tm'] = np.zeros((nstate, nstate))
+        
         
 
     def __init_tully_model(self):
@@ -888,6 +908,195 @@ class CTMQC(object):
         self.__calc_quantities()
         t2 = time.time()
         self.__prop_wf()
+
+        #Aaron EDIT
+        #print(self.ctmqc_env['frc'][0])
+        #self.ctmqc_env['frc'] = self.ctmqc_env['frc'] - np.mean(self.ctmqc_env['F_qm'])
+        #print(np.mean(self.ctmqc_env['F_qm']))        
+        #END Aaron EDIT
+
+        # Berry Potential
+        C = self.ctmqc_env['C']      # (nrep, M)
+        d = self.ctmqc_env['NACV']   # (nrep, M, M) or (nrep, M, M, D)
+        
+        # After enforcing anti-Hermitian:
+        d = 0.5 * (d - np.swapaxes(d, -1, -2).conj())
+        self.ctmqc_env['NACV'] = d
+        
+        # Compute A_NACV once, depending on dimensionality:
+        if d.ndim == 3:
+            A_NACV = np.real(1j * np.einsum('ri,rj,rij->r', C.conj(), C, d))
+        else:  # d.ndim == 4
+            A_NACV = np.real(1j * np.einsum('ri,rj,rijd->rd', C.conj(), C, d))
+
+        # Add the diagonal/phase piece and combine
+        pops   = (np.abs(self.ctmqc_env['C'])**2).real        # (nrep, nstate)
+        f_m    = self.ctmqc_env['adMom']                      # (nrep, nstate) ≈ phase gradients
+
+        A_phase = np.sum(pops * f_m, axis=1)                  # (nrep,)
+        A_total = A_phase + A_NACV                            # (nrep,)
+
+        self.ctmqc_env['A'][:] = A_total
+            
+        # TDPES
+        # C_tm  = self.ctmqc_env['C_tm']     # (nrep, nstate) complex
+        # E     = self.ctmqc_env['E']        # (nrep, nstate) real
+        # vel   = self.ctmqc_env['vel']      # (nrep,) real
+        # A     = self.ctmqc_env['A']        # (nrep,) real   # (1D case)
+
+        # Cdot  = (C - C_tm) / dt            # (nrep, nstate) finite difference
+        # # finite difference Cdot approximates material derivative not partial t
+
+        # # <phi|H_BO|phi> = sum_m |C_m|^2 E_m  size (nrep,)
+        # eps_BO = np.einsum('ri,ri->r', np.abs(C)**2, E)
+        
+        # eps_td = (-1j * np.einsum('ri,ri->r', C.conj(), Cdot)).real
+
+        # # - i \hbar C* Cdot size (nrep,)
+        # # Canonical grouping fix: add + v·A and + A^2/(2M)
+        # A2_over_2M = 0.5 * (A**2) / float(self.ctmqc_env['mass'])
+        # epsilon = eps_BO + eps_td + (vel * A) + A2_over_2M   # (nrep,)
+        # self.ctmqc_env['epsilon'] = epsilon.real
+        
+        # --- ε with centred, gauge-rotated Cdot -------------------------------
+        dt    = float(self.ctmqc_env['dt'])
+        C_cur = self.ctmqc_env['C']      # (nrep, M)
+        U_cur = self.ctmqc_env['U']      # (nrep, M, M)
+        
+        # Previous-frame buffers
+        C_tm  = self.ctmqc_env['C_tm']   # (nrep, M)
+        U_tm  = self.ctmqc_env['U_tm']   # (nrep, M, M)
+        
+        # Two-steps-back buffers (available from iter >= 1 after the first update)
+        C_tm2 = self.ctmqc_env.get('C_tm2', C_tm)
+        U_tm2 = self.ctmqc_env.get('U_tm2', U_tm)
+        
+        # Helper: rotate coeffs from frame U_src into the *current* frame U_cur
+        # S = U_src^† U_cur, so C_in_cur = S @ C_src
+        def rotate_into_current(C_src, U_src):
+            S = np.einsum('rij,rkj->rik', U_src.conj(), U_cur)   # (nrep, M, M)
+            return np.einsum('rij,rj->ri', S, C_src)             # (nrep, M)
+        
+        if self.ctmqc_env['iter'] >= 1:
+            # centred finite difference using (n) and (n-2), evaluated at ~ n-1
+            C_tm2_in_cur = rotate_into_current(C_tm2, U_tm2)
+            Cdot = (C_cur - C_tm2_in_cur) / (2.0 * dt)
+        else:
+            # first step: forward difference using (n) and (n-1)
+            C_tm_in_cur = rotate_into_current(C_tm, U_tm)
+            Cdot = (C_cur - C_tm_in_cur) / dt
+        
+        # Terms for ε
+        E      = self.ctmqc_env['E']                          # (nrep, M)
+        eps_BO = np.einsum('ri,ri->r', np.abs(C_cur)**2, E)   # Σ|C|² E
+        eps_td = (-1j * np.einsum('ri,ri->r', C_cur.conj(), Cdot)).real
+        
+        A   = self.ctmqc_env['A']                             # (nrep,)
+        vel = self.ctmqc_env['vel']                           # (nrep,)
+        M   = float(self.ctmqc_env['mass'])
+        epsilon = eps_BO + eps_td - (vel * A) #- 0.5 * (A**2) / M #I reversed the sign of the last two terms
+        self.ctmqc_env['epsilon'] = epsilon.real
+        
+        eps_pure = eps_BO + eps_td                 # or: epsilon - (vel*A + 0.5*(A**2)/M)
+        
+        if self.ctmqc_env.get('iter',0) == 1:
+            print("[ε parts] max|ε_BO|=", float(np.max(np.abs(eps_BO))),
+                  " max|ε_td|=", float(np.max(np.abs(eps_td))))
+
+        # ----------------------------------------------------------------------
+
+        # Quantum potential 
+        pos   = self.ctmqc_env['pos']            # (nrep,)
+
+        sigma = np.asarray(self.ctmqc_env['sigma'], dtype=float)  # (nrep,)
+        S_arr = self.ctmqc_env['S']              # (nrep,)
+        A_arr = self.ctmqc_env['A']              # (nrep,)
+        eps   = self.ctmqc_env['epsilon']        # (nrep,)
+        M     = float(np.asarray(self.ctmqc_env['mass']).ravel()[0])  # enforced scalar
+        P     = M * vel                            # (nrep,)
+
+        # Pairwise offsets (equivalent to 2 loops over nrep in i and alpha) shape (nrep, nrep)
+        dR = pos[:, None] - pos[None, :]
+
+        sig  = sigma[None, :]                     # (1, nrep)
+        Pcol = P[None, :]                          # (1, nrep)
+        Scol = S_arr[None, :]                      # (1, nrep)
+
+        norm = (1.0 / pos.shape[0]) * (1.0 / np.sqrt(2.0 * np.pi * sig**2))  # (1, nrep)
+
+        # Envelope and phase
+        G     = np.exp(- (dR**2) / (4.0 * sig**2))                          # (nrep, nrep)
+        phase = np.exp(1j * ((Pcol * dR + Scol)))                    # (nrep, nrep)
+        f     = norm * G * phase                                            # (nrep, nrep)
+
+        # Second derivative of each packet term w.r.t. R (1D closed form)
+        f2_factor = (
+            - 1.0 / (2.0 * sig**2)
+            + (dR**2) / (4.0 * sig**4)
+            + 1j * (Pcol * dR) / (sig**2)
+            - (Pcol**2)
+            )  # (nrep, nrep)
+        f2 = f2_factor * f  # (nrep, nrep)
+
+        # Sum over packets for chi, chi''
+        chi  = f.sum(axis=1)     # (nrep,)
+        chi2 = f2.sum(axis=1)    # (nrep,)
+
+        # Attempt to remove singularities 
+        EPS   = 1e-14
+        den   = np.where(np.abs(chi) < EPS, EPS + 0j, chi)
+        ratio = np.real(chi2 / den)   # (nrep,)
+
+        # Quantum potential Q_i = -(1 / 2M) Re[chi''/chi]
+        Qpot = - 0.5 * ratio / M     # (nrep,)
+        self.ctmqc_env['Qpot'][:] = Qpot.real
+
+        use_Qpot = bool(self.ctmqc_env.get('use_Qpot', True))
+        Q_in = self.ctmqc_env['Qpot'] if use_Qpot else 0.0
+
+        # Phase ODE
+        # dot S = (P/M)*(P + A) - [ (P + A)^2/(2M) + epsilon + Q ]
+        # -v.A now correctly cancels, canonically in Ham-Jacob
+        P_plus_A = P + A_arr
+        dS = (vel * P_plus_A) - (0.5 * (P_plus_A**2) / M + eps_pure + Q_in)
+        self.ctmqc_env['S'][:] = (S_arr + dS * dt).astype(float) # Euler step for solving
+
+        # Pdot
+        A_arr = self.ctmqc_env['A']          # (nrep,)
+        Q_arr = Q_in          # (nrep,)
+
+        # f = (P\cdot A)/M + A^2/(2M) + epsilon = v*A + A^2/(2M) + epsilon
+        # in the non-canonical frame. f contains these velocity components 
+        # implicitly in the current canonical frame
+        f = eps_pure   # (nrep,)
+
+        # Don't have continuous R for f, so use a kernel-weighted local slope estimator
+        sigma = np.asarray(self.ctmqc_env['sigma'], dtype=float)  # (nrep,)
+        sigma_grad = float(np.median(sigma)) if sigma.size else 1.0
+        sigma_grad = max(sigma_grad, 1e-8)
+
+
+        w  = np.exp(- (dR**2) / (2.0 * sigma_grad**2))
+        np.fill_diagonal(w, 0.0)                     # exclude self-term
+
+        # Helper to get kernel slope for any scalar field y (shape (nrep,))
+        def kernel_slope(y):
+            num = np.sum(w * (y[None, :] - y[:, None]) * dR, axis=1)         # sum w_ij (y_j - y_i)(R_j - R_i)
+            den = np.sum(w * (dR**2), axis=1) + 1e-14                        # sum w_ij (R_j - R_i)^2
+            return num / den
+
+        df_dR  = kernel_slope(f)        # d/dR f at each replica
+        dQ_dR = kernel_slope(self.ctmqc_env['Qpot']) if use_Qpot else 0.0 # d/dR Q at each replica
+
+        dP_dt = - (df_dR + dQ_dR)       # (nrep,)
+        self.ctmqc_env['dP_dt'] = dP_dt
+        
+        # DEBUG check that redefining epsilon without vA/A^2 terms doesn't break the cancellations
+        eps_alt = eps_BO + eps_td  # should differ from canonical 'epsilon' by (vel*A + A^2/(2M))
+        res = (epsilon - eps_alt) - (vel*A + 0.5*(A**2)/self.ctmqc_env['mass'])
+        if self.ctmqc_env.get('debug_eps', False):
+            print("max|res|:", float(np.max(np.abs(res))), "  rms|res|:", float(np.sqrt(np.mean(np.abs(res)**2))))
+        
         t3 = time.time()
         self.__calc_F()
         #Aaron EDIT
@@ -902,6 +1111,19 @@ class CTMQC(object):
         self.allTimes['prep'].append(t2 - t1)
         self.allTimes['force'].append(t4 - t3)
         self.__update_vars_step()  # Save old positions
+        if self.ctmqc_env.get('debug_df', False) and self.saveIter >= 2:
+            # last completed step index is saveIter-1
+            dt  = self.ctmqc_env['dt']
+            v0  = self.allv[self.saveIter-2, 0]
+            v1  = self.allv[self.saveIter-1, 0]
+            a_meas = (v1 - v0) / dt
+
+            Fdf0 = self.allFdf[self.saveIter-1, 0]   # DF piece used to form Ftot
+            M    = float(np.asarray(self.ctmqc_env['mass']).ravel()[0])
+
+            print(
+                f"[acc check] dv/dt={a_meas: .3e}  Fdf/M={Fdf0/M: .3e}  Fdf={Fdf0: .3e}"
+                )
 
     def __update_vars_step(self):
         """
@@ -970,6 +1192,16 @@ class CTMQC(object):
             self.allIsSpiking[istep] = self.ctmqc_env['isSpiking']
 
         self.allt[istep] = self.ctmqc_env['t']
+        # Berry potential
+        self.allA[istep] = self.ctmqc_env['A']
+        # TDPES
+        self.allEpsilon[istep] = self.ctmqc_env['epsilon']
+        # Phase
+        self.allS[istep] = self.ctmqc_env['S']
+        # Quantum potential
+        self.allQpot[istep] = self.ctmqc_env['Qpot']
+        # dP/dt
+        self.alldP_dt[istep] = self.ctmqc_env['dP_dt']
 
         self.saveIter += 1
 
@@ -990,6 +1222,16 @@ class CTMQC(object):
         self.allAdPop = self.allAdPop[:self.saveIter]
         self.allH = self.allH[:self.saveIter]
         self.allAdMom = self.allAdMom[:self.saveIter]
+        # Berry potential
+        self.allA = self.allA[:self.saveIter]
+        # TDPES
+        self.allEpsilon = self.allEpsilon[:self.saveIter]
+        # Phase
+        self.allS = self.allS[:self.saveIter]
+        # Quantum potential
+        self.allQpot = self.allQpot[:self.saveIter]
+        # dP/dt
+        self.alldP_dt = self.alldP_dt[:self.saveIter]
         
         if self.ctmqc_env['do_EC']:
             self.allAdMom_EC = self.allAdMom_EC[:self.saveIter]
@@ -1042,12 +1284,12 @@ class CTMQC(object):
 
         names = ["pos", "time", "Ftot", "Feh", "Fqm", "E", "C", "u", "modC_squared",
                 "H", "f", "Fad", "vel", "Qlk", "Rlk", "sigma", "sigmal",
-                "NACV", "RI0", "effR", "alpha"]
+                "NACV", "RI0", "effR", "alpha","A", "epsilon", "Qpot", "S", "dP_dt"]
         arrs = [self.allR, self.allt, self.allF, self.allFeh, self.allFqm,
                 self.allE, self.allC, self.allu, self.allAdPop, self.allH,
                 self.allAdMom, self.allAdFrc, self.allv, self.allQlk,
                 self.allRlk, self.allSigma, self.allSigmal,
-                self.allNACV, self.allRl, self.allEffR, self.allAlpha]
+                self.allNACV, self.allRl, self.allEffR, self.allAlpha,self.allA, self.allEpsilon, self.allQpot, self.allS, self.alldP_dt]
         if self.ctmqc_env['do_EC']:
             names.append("f_EC")
             arrs.append(self.allAdMom_EC)

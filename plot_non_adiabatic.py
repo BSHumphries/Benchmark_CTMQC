@@ -1216,6 +1216,7 @@ def plot_epsilons_and_gauge(d, mass=None, outpng="epsilons_and_gauge.png", show_
     vA     = vel * A                              # (T,R)
     A2     = 0.5 * (A**2) / float(mass)          # (T,R)
     eps_pure = eps - (vA + A2)                    # (T,R)
+     
 
     # --- BO part: Σ|C|² E (replica-wise, then average) ---
     pops   = (np.abs(C)**2).real                  # (T,R,S)
@@ -1238,7 +1239,7 @@ def plot_epsilons_and_gauge(d, mass=None, outpng="epsilons_and_gauge.png", show_
 
     inner   = np.einsum("trs,trs->tr", C.conj(), Cdot)     # (T,R)
     eps_td  = (-1j * inner).real                            # (T,R)
-
+    eps_alt = eps_BO+eps_td -np.sum(vA,axis=1)
     # --- replica averages ---
     def avg(x): return np.mean(x, axis=1)
     eps_raw_avg  = avg(eps)
@@ -1266,8 +1267,8 @@ def plot_epsilons_and_gauge(d, mass=None, outpng="epsilons_and_gauge.png", show_
     fig, ax = plt.subplots(figsize=(8.6, 3.6))
     # ax.plot(t, eps_raw_avg,  lw=3,               label=r"$\langle \varepsilon_{\rm raw}\rangle$")
     # ax.plot(t, eps_pure_avg, lw=3,  alpha=0.9,   label=r"$\langle \varepsilon_{\rm pure}\rangle$")
-    # ax.plot(t, eps_BO_avg,   lw=2.2, ls="-.",    label=r"$\langle \varepsilon_{\rm BO}\rangle$")
-    # ax.plot(t, eps_td_avg,   lw=2.2, ls="--",    label=r"$\langle \varepsilon_{\rm td}\rangle$")
+    ax.plot(t, eps_BO_avg,   lw=2.2, ls=":",    label=r"$\langle \varepsilon_{\rm BO}\rangle$")
+    ax.plot(t, eps_td_avg,   lw=2.2, ls=":",    label=r"$\langle \varepsilon_{\rm td}\rangle$")
 
     # ax.plot(t, gauge_sum,    lw=2.0, color="gray",
     #         label=r"$\langle v\!\cdot\!A + A^2/(2M)\rangle$")
@@ -1275,9 +1276,11 @@ def plot_epsilons_and_gauge(d, mass=None, outpng="epsilons_and_gauge.png", show_
     #         label=r"$\langle v\!\cdot\!A\rangle$")
     # ax.plot(t, A2_avg,       lw=1.6, ls="--", color="gray",
     #         label=r"$\langle A^2/(2M)\rangle$")
-    ax.plot(t, eps_raw_avg+gauge_sum,  lw=3,               label=r"$\langle \varepsilon_{\rm raw}\rangle$")
-    ax.plot(t, eps_raw_avg,  lw=3,               label=r"$\langle \varepsilon_{\rm raw}\rangle$")
-    ax.plot(t, gauge_sum,  lw=3,               label=r"$\langle \varepsilon_{\rm raw}\rangle$")
+    ax.plot(t, eps_raw_avg+gauge_sum,  lw=3,          label=r"$\langle \varepsilon_{\rm raw}+v\!\cdot\!A + A^2/(2M)\rangle$")
+    ax.plot(t, eps_raw_avg,  lw=3, ls = '--',         label=r"$\langle \varepsilon_{\rm raw}\rangle$")
+    ax.plot(t, gauge_sum,  lw=3, ls = '-.' ,           label=r"$\langle v\!\cdot\!A + A^2/(2M)\rangle$")
+    ax.plot(t, A2_avg,  lw=3, ls = ':' ,           label=r"$\langle A^2/(2M)\rangle$")
+    ax.plot(t, eps_BO_avg+eps_td_avg,   lw=2.2, ls=":",    label=r"$\langle \varepsilon_{\rm BO}+\varepsilon_{\rm td}\rangle$")
 
     ax.set_xlabel("time (a.u.)"); ax.set_ylabel("energy (a.u.)"); ax.grid(alpha=0.3)
     ax.legend(loc="best", ncol=2, fontsize=10)

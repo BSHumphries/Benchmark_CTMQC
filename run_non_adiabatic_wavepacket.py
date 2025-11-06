@@ -48,7 +48,7 @@ maxtim=2000#2000#6000#1500#5000#1500#2500#4000#6000
 do_Langevin_F=False # If you want Langevin thermostat
 beta=0.3
 #beta = 0.05
-rootFolder = "Aaron_replica"#"Ehrenfest_epsilon_1_test"
+rootFolder = "Peter_trial"#"Ehrenfest_epsilon_1_test"
 friction_const=2
 doQM_NACV = False # Can keep this false
 TD_sigma = False 
@@ -78,7 +78,7 @@ renorm_it=True
 E_or_norm="SB"
 #E_or_norm="Model_1"
 seed_num=1 #1
-method_str="DF_SPH" #"Min17" #"CTMQC_DI" #"CTMQC_DI_2"
+method_str="CTMQC_DI_2" #"Min17" #"CTMQC_DI" #"CTMQC_DI_2"
 
 import numpy as np
 import copy
@@ -97,7 +97,7 @@ import nucl_prop
 import elec_prop as e_prop
 import QM_utils as qUt
 from QM_utils import hh_project_conservative_1d, hh_potential_from_force
-from QM_utils import df_pou_force_and_energy_1d
+# from QM_utils import df_pou_force_and_energy_1d
 
 BASIS = "adiab"
 #"diab"
@@ -1429,7 +1429,7 @@ class CTMQC(object):
         A   = self.ctmqc_env['A']                             # (nrep,)
         vel = self.ctmqc_env['vel']                           # (nrep,)
         M   = float(self.ctmqc_env['mass'])
-        epsilon = eps_BO + eps_td + (vel * A) + 0.5 * (A**2) / M
+        epsilon = eps_BO + eps_td - (vel * A) - 0.5 * (A**2) / M #I reversed the sign of the last two terms
         self.ctmqc_env['epsilon'] = epsilon.real
         
         eps_pure = eps_BO + eps_td                 # or: epsilon - (vel*A + 0.5*(A**2)/M)
