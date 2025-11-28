@@ -16,20 +16,20 @@ Usage: Most details can be controlled from the master script
    are set on line X of 'benchmark_run_non_adiabatic.py'.
 3. The type of model system is chosen from the named options within
    'benchmark_hamiltonian.py' for example '1' would give Tully 1.
-   This is set on line Y of 'benchmark_run_non_adiabatic.py' and
+   This is set on line 35 of 'benchmark_run_non_adiabatic.py' and
    automatically loaded from the Hamiltonian script.
 4. Specify the necessary initial conditions (often just kinit), on
-   line Z of 'benchmark_run_non_adiabatic.py'.
+   line 38 of 'benchmark_run_non_adiabatic.py'.
 5. Click run, success will be followed by the following in the kernel/
    command line:
 
 6. The output data will be saved within the specified folder structure
-   on line A of 'benchmark_run_non_adiabatic.py'. Repeatedly pressing
+   on line 32 of 'benchmark_run_non_adiabatic.py'. Repeatedly pressing
    run will generate 'Repeat_X' folders associated with the root folder
-   named on line A.
+   named on line 32.
 7. Plots of standard quantities such as the energy and coherence can
    can be generated directly from the saved results through running
    'plot_benchmark_non_adiabatic.py'. The results folder needs to be
-   specified within 'plot_benchmark_non_adiabatic.py' on line Z, and
+   specified within 'plot_benchmark_non_adiabatic.py' on line 603, and
    the plots which are to be shown/saved are controlled by the keys,
    such as on line AA. 
